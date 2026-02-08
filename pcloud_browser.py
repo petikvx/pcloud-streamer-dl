@@ -10,27 +10,49 @@ import json
 import re
 from urllib.parse import urljoin, urljoin as url_join
 
-class StreamFormatSelector(tk.Toplevel):
-    """Dialogue pour sélectionner les formats vidéo et audio"""
+DEFAULT_TIMEOUT = 15
+
+class StreamFormatPanel(ttk.Frame):
+    """Panneau pour sélectionner les formats vidéo et audio"""
     
-    def __init__(self, parent, hls_url, filename):
+    def __init__(self, parent):
         super().__init__(parent)
-        self.title(f"Sélection des formats - {filename}")
-        self.geometry("950x750")
-        self.hls_url = hls_url
-        self.filename = filename
+        self.hls_url = None
+        self.filename = None
         self.video_formats = []
         self.audio_formats = []
         self.selected_video = tk.StringVar()
         self.selected_audio = []
+        self.download_in_progress = False
         
         self.create_widgets()
-        
-        try:
-            self.parse_master_m3u8()
-        except Exception as e:
-            messagebox.showerror("Erreur", f"Impossible de récupérer les formats:\n{str(e)}")
-            self.destroy()
+
+    def load_hls(self, hls_url, filename):
+        """Charger un lien HLS dans le panneau"""
+        self.hls_url = hls_url
+        self.filename = filename
+        if hasattr(self, 'file_label'):
+            self.file_label.config(text=f"Fichier: {filename}")
+        if hasattr(self, 'loading_label'):
+            self.loading_label.config(text="Chargement des formats...")
+        self.clear_panel_content()
+        self.load_formats_async()
+
+    def load_formats_async(self):
+        """Charger les formats dans un thread pour ne pas bloquer l'UI"""
+        import threading
+
+        def worker():
+            try:
+                self.parse_master_m3u8()
+            except Exception as e:
+                self.after(0, lambda: messagebox.showerror(
+                    "Erreur", f"Impossible de récupérer les formats:\n{str(e)}"
+                ))
+                self.after(0, self.destroy)
+
+        thread = threading.Thread(target=worker, daemon=True)
+        thread.start()
     
     def create_widgets(self):
         # Frame principal
@@ -39,6 +61,10 @@ class StreamFormatSelector(tk.Toplevel):
         
         # Label principal
         ttk.Label(main_frame, text="Formats disponibles (style yt-dlp)", font=("Arial", 12, "bold")).pack(pady=5)
+        self.file_label = ttk.Label(main_frame, text="Fichier: -", font=("Arial", 9))
+        self.file_label.pack(pady=2)
+        self.loading_label = ttk.Label(main_frame, text="Chargement des formats...", font=("Arial", 9))
+        self.loading_label.pack(pady=2)
         
         # Frame pour les formats
         format_frame = ttk.Frame(main_frame)
@@ -55,7 +81,7 @@ class StreamFormatSelector(tk.Toplevel):
         self.video_tree = ttk.Treeview(format_frame, 
                                         columns=('select', 'id', 'resolution', 'fps', 'tbr', 'vcodec'),
                                         show='headings',
-                                        height=8,
+                                        height=4,
                                         yscrollcommand=video_scroll.set)
         
         self.video_tree.heading('select', text='Sélection')
@@ -93,17 +119,33 @@ class StreamFormatSelector(tk.Toplevel):
         
         self.audio_listbox = tk.Listbox(audio_canvas_frame, 
                                          selectmode=tk.MULTIPLE,
-                                         height=6,
+                                         height=3,
                                          yscrollcommand=audio_scroll_y.set)
         self.audio_listbox.pack(fill=tk.BOTH, expand=True)
         audio_scroll_y.config(command=self.audio_listbox.yview)
+        self.audio_listbox.bind('<<ListboxSelect>>', lambda event: self.generate_command())
         
         # Frame pour les commandes
         cmd_frame = ttk.LabelFrame(main_frame, text="Commande de téléchargement", padding="10")
-        cmd_frame.pack(fill=tk.BOTH, expand=True, pady=10)
+        cmd_frame.pack(fill=tk.BOTH, expand=True, pady=5)
         
-        self.cmd_text = scrolledtext.ScrolledText(cmd_frame, wrap=tk.WORD, height=8)
+        self.cmd_text = scrolledtext.ScrolledText(cmd_frame, wrap=tk.WORD, height=5)
         self.cmd_text.pack(fill=tk.BOTH, expand=True)
+        
+        # Frame pour la progression (caché par défaut)
+        self.progress_frame = ttk.LabelFrame(main_frame, text="Progression du téléchargement", padding="10")
+        
+        self.progress_status = ttk.Label(self.progress_frame, text="En attente...", font=('Arial', 9))
+        self.progress_status.pack(pady=5)
+        
+        self.progress_bar = ttk.Progressbar(self.progress_frame, length=400, mode='determinate')
+        self.progress_bar.pack(pady=5)
+        
+        self.progress_percent = ttk.Label(self.progress_frame, text="0%", font=('Arial', 10, 'bold'))
+        self.progress_percent.pack(pady=2)
+        
+        self.cancel_button = ttk.Button(self.progress_frame, text="Annuler le téléchargement")
+        self.cancel_button.pack(pady=5)
         
         # Boutons
         button_frame = ttk.Frame(main_frame)
@@ -111,113 +153,118 @@ class StreamFormatSelector(tk.Toplevel):
         
         ttk.Button(button_frame, text="Générer commande", command=self.generate_command).pack(side=tk.LEFT, padx=5)
         ttk.Button(button_frame, text="Copier commande", command=self.copy_command).pack(side=tk.LEFT, padx=5)
-        ttk.Button(button_frame, text="Télécharger", command=self.download).pack(side=tk.LEFT, padx=5)
-        ttk.Button(button_frame, text="Fermer", command=self.destroy).pack(side=tk.RIGHT, padx=5)
+        self.download_btn = ttk.Button(button_frame, text="Télécharger", command=self.download)
+        self.download_btn.pack(side=tk.LEFT, padx=5)
+        ttk.Button(button_frame, text="Effacer", command=self.clear_panel).pack(side=tk.RIGHT, padx=5)
         
     def parse_master_m3u8(self):
-        """Parser les formats disponibles via yt-dlp -F"""
-        try:
-            import subprocess
-            
-            # Utiliser yt-dlp pour lister les formats
-            cmd = ['yt-dlp', '-F', self.hls_url]
-            result = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
-            
-            if result.returncode != 0:
-                raise Exception(f"Erreur yt-dlp: {result.stderr}")
-            
-            # Parser la sortie de yt-dlp
-            lines = result.stdout.split('\n')
-            
-            # Trouver la ligne de début des formats (après "ID")
-            start_parsing = False
-            for line in lines:
-                if line.strip().startswith('ID') and 'EXT' in line:
-                    start_parsing = True
+        """Parser les formats disponibles via yt-dlp -J (JSON)"""
+        import subprocess
+
+        self.video_formats = []
+        self.audio_formats = []
+
+        cmd = ['yt-dlp', '-J', self.hls_url]
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+
+        if result.returncode != 0:
+            raise Exception(f"Erreur yt-dlp: {result.stderr.strip()}")
+
+        data = json.loads(result.stdout)
+        formats = data.get('formats', [])
+
+        for fmt in formats:
+            format_id = fmt.get('format_id')
+            if not format_id:
+                continue
+
+            vcodec = (fmt.get('vcodec') or '').lower()
+            acodec = (fmt.get('acodec') or '').lower()
+            height = fmt.get('height')
+            width = fmt.get('width')
+            resolution = fmt.get('resolution')
+
+            # Audio-only (robuste)
+            is_audio_only = (vcodec == 'none' and acodec and acodec != 'none')
+            if not is_audio_only and resolution == 'audio only':
+                is_audio_only = True
+            if not is_audio_only and re.match(r'^[vV]\d+a-', format_id):
+                is_audio_only = True
+            if not is_audio_only and acodec and acodec != 'none' and not height and not width:
+                is_audio_only = True
+
+            if is_audio_only:
+                language = fmt.get('language') or '??'
+                name = fmt.get('format_note') or language or format_id
+                id_lang_match = re.match(r'^[vV]\d+a-(.+)$', format_id)
+                if id_lang_match and language == '??':
+                    language = id_lang_match.group(1)
+                    name = name if name != '??' else language
+
+                audio_info = {
+                    'id': format_id,
+                    'name': name,
+                    'language': language,
+                    'channels': fmt.get('audio_channels')
+                }
+                abr = fmt.get('abr')
+                if abr:
+                    audio_info['bandwidth'] = int(abr * 1000)
+                self.audio_formats.append(audio_info)
+
+            # Video-only
+            elif vcodec and vcodec != 'none' and (acodec == 'none' or not acodec):
+                width = fmt.get('width')
+                height = fmt.get('height')
+                resolution = fmt.get('resolution')
+                if not resolution and width and height:
+                    resolution = f"{width}x{height}"
+
+                if not resolution:
                     continue
-                
-                if start_parsing and line.strip() and not line.startswith('-'):
-                    # Parser chaque ligne de format
-                    parts = line.split()
-                    if len(parts) < 2:
-                        continue
-                    
-                    format_id = parts[0]
-                    
-                    # Déterminer si c'est vidéo ou audio
-                    if 'audio only' in line:
-                        # C'est un format audio
-                        audio_info = {'id': format_id}
-                        
-                        # Extraire les infos depuis la ligne
-                        # Format: v1a-French  mp4 audio only     │                  m3u8  │ audio only        unknown    [01.French] French, low
-                        
-                        # Chercher le nom entre crochets [XX.Name]
-                        name_match = re.search(r'\[([^\]]+)\]', line)
-                        if name_match:
-                            audio_info['name'] = name_match.group(1)
-                        
-                        # Extraire la langue (après les crochets)
-                        lang_match = re.search(r'\]\s+(\w+)', line)
-                        if lang_match:
-                            audio_info['language'] = lang_match.group(1)
-                        
-                        # Extraire la qualité (low/high/medium)
-                        if 'low' in line.lower():
-                            audio_info['quality'] = 'low'
-                            audio_info['bandwidth'] = 96000  # Estimation
-                        elif 'high' in line.lower():
-                            audio_info['quality'] = 'high'
-                            audio_info['bandwidth'] = 320000  # Estimation
-                        else:
-                            audio_info['quality'] = 'medium'
-                            audio_info['bandwidth'] = 128000  # Estimation
-                        
-                        self.audio_formats.append(audio_info)
-                    
-                    elif 'video only' in line:
-                        # C'est un format vidéo
-                        video_info = {'id': format_id}
-                        
-                        # Chercher la résolution (format: 1280x720 ou 960x540)
-                        resolution_match = re.search(r'(\d{3,4}x\d{3,4})', line)
-                        if resolution_match:
-                            video_info['resolution'] = resolution_match.group(1)
-                        
-                        # Extraire FPS (nombre après la résolution)
-                        fps_match = re.search(r'(\d{3,4}x\d{3,4})\s+(\d+)', line)
-                        if fps_match:
-                            video_info['fps'] = fps_match.group(2)
-                        
-                        # Extraire bitrate (format: 2628k)
-                        bitrate_match = re.search(r'(\d+)k\s+m3u8', line)
-                        if bitrate_match:
-                            video_info['tbr'] = bitrate_match.group(1) + 'k'
-                            video_info['bandwidth'] = int(bitrate_match.group(1)) * 1000
-                        
-                        # Extraire codec
-                        codec_match = re.search(r'(avc1\.\w+|vp9|h264)', line)
-                        if codec_match:
-                            video_info['vcodec'] = codec_match.group(1)
-                        
-                        if 'resolution' in video_info:
-                            self.video_formats.append(video_info)
-            
-            # Trier par qualité (meilleure en premier)
-            self.video_formats.sort(key=lambda x: x.get('bandwidth', 0), reverse=True)
-            
-        except subprocess.TimeoutExpired:
-            raise Exception("Timeout lors de la récupération des formats")
-        except FileNotFoundError:
-            raise Exception("yt-dlp n'est pas installé. Installez-le avec: pip install yt-dlp")
-        except Exception as e:
-            raise Exception(f"Erreur lors du parsing des formats: {str(e)}")
-            
-        # Afficher les formats
-        self.display_formats()
+
+                tbr = fmt.get('tbr')
+                video_info = {
+                    'id': format_id,
+                    'resolution': resolution,
+                    'fps': fmt.get('fps'),
+                    'tbr': f"{int(tbr)}k" if tbr else '?',
+                    'bandwidth': int(tbr * 1000) if tbr else 0,
+                    'vcodec': vcodec
+                }
+                self.video_formats.append(video_info)
+
+        self.video_formats.sort(key=lambda x: x.get('bandwidth', 0), reverse=True)
+
+        self.after(0, self.display_formats)
+
+    def clear_panel_content(self):
+        """Nettoyer les listes et la zone de commande"""
+        self.video_tree.delete(*self.video_tree.get_children())
+        self.audio_listbox.delete(0, tk.END)
+        self.cmd_text.delete(1.0, tk.END)
+        self.selected_video.set("")
+
+    def clear_panel(self):
+        """Réinitialiser l'affichage du panneau"""
+        if self.download_in_progress:
+            messagebox.showwarning("Téléchargement en cours", "Impossible d'effacer pendant un téléchargement")
+            return
+        self.clear_panel_content()
+        self.hls_url = None
+        self.filename = None
+        if hasattr(self, 'file_label'):
+            self.file_label.config(text="Fichier: -")
+        if hasattr(self, 'loading_label'):
+            self.loading_label.config(text="En attente d'un lien HLS")
+        self.progress_frame.pack_forget()
     
     def display_formats(self):
         """Afficher les formats dans l'interface"""
+        self.video_tree.delete(*self.video_tree.get_children())
+        self.audio_listbox.delete(0, tk.END)
+        if hasattr(self, 'loading_label'):
+            self.loading_label.config(text="Formats chargés")
         # Afficher les vidéos
         for idx, fmt in enumerate(self.video_formats):
             values = (
@@ -265,7 +312,7 @@ class StreamFormatSelector(tk.Toplevel):
             
             # Ajouter info des channels si disponible
             if 'channels' in audio:
-                channels = audio['channels']
+                channels = str(audio['channels'])
                 if channels == "2":
                     display_text += " [Stereo]"
                 elif channels.startswith("6"):
@@ -306,6 +353,10 @@ class StreamFormatSelector(tk.Toplevel):
     def generate_command(self):
         """Générer la commande yt-dlp"""
         self.cmd_text.delete(1.0, tk.END)
+
+        if not self.hls_url or not self.filename:
+            self.cmd_text.insert(tk.END, "⚠️ Ouvrez un lien HLS pour afficher les formats\n")
+            return
         
         # Obtenir les sélections
         video_idx = self.selected_video.get()
@@ -349,7 +400,7 @@ class StreamFormatSelector(tk.Toplevel):
                     elif channels.startswith("8"):
                         channels_info = " [7.1]"
                 
-                self.cmd_text.insert(tk.END, f"   - {audio.get('name')} ({audio.get('language')}){quality_info}{channels_info}\n")
+                self.cmd_text.insert(tk.END, f"   - {audio.get('id')} {audio.get('name')} ({audio.get('language')}){quality_info}{channels_info}\n")
             self.cmd_text.insert(tk.END, "\n")
         
         # Préparer le nom de fichier avec .mp4
@@ -458,68 +509,41 @@ class StreamFormatSelector(tk.Toplevel):
         output_filename = f"{safe_filename}.mp4"
         
         # Lancer directement le téléchargement avec le master.m3u8
-        self.show_progress_window(output_filename, format_selector)
+        self.start_download(output_filename, format_selector)
     
-    def show_progress_window(self, output_filename, format_selector):
-        """Afficher la fenêtre de progression du téléchargement"""
-        progress_window = tk.Toplevel(self)
-        progress_window.title("Téléchargement en cours")
-        progress_window.geometry("600x250")
-        progress_window.resizable(False, False)
+    def start_download(self, output_filename, format_selector):
+        """Démarrer le téléchargement et afficher la progression"""
+        # Afficher la frame de progression
+        self.progress_frame.pack(fill=tk.X, pady=10)
         
-        # Empêcher la fermeture directe
-        progress_window.protocol("WM_DELETE_WINDOW", lambda: None)
+        # Désactiver le bouton télécharger
+        self.download_btn.config(state='disabled')
+        self.download_in_progress = True
         
-        main_frame = ttk.Frame(progress_window, padding="20")
-        main_frame.pack(fill=tk.BOTH, expand=True)
-        
-        # Titre
-        ttk.Label(main_frame, text=f"Téléchargement avec yt-dlp", 
-                  font=('Arial', 12, 'bold')).pack(pady=(0, 10))
-        
-        # Nom du fichier
-        file_label = ttk.Label(main_frame, text=f"Fichier: {output_filename}", 
-                               font=('Arial', 9))
-        file_label.pack(pady=5)
-        
-        # Label de statut
-        status_label = ttk.Label(main_frame, text="Initialisation...", font=('Arial', 10))
-        status_label.pack(pady=10)
-        
-        # Barre de progression
-        progress_bar = ttk.Progressbar(main_frame, length=500, mode='determinate')
-        progress_bar.pack(pady=10)
-        
-        # Label pourcentage
-        percent_label = ttk.Label(main_frame, text="0%", font=('Arial', 10, 'bold'))
-        percent_label.pack(pady=5)
-        
-        # Bouton annuler
-        cancel_button = ttk.Button(main_frame, text="Annuler le téléchargement")
-        cancel_button.pack(pady=10)
+        # Reset de la progression
+        self.progress_bar['value'] = 0
+        self.progress_percent.config(text="0%")
+        self.progress_status.config(text=f"Fichier: {output_filename}\nInitialisation...")
         
         # Variables pour le processus
         import subprocess
         import threading
-        process = None
-        cancelled = False
+        self.process = None
+        self.cancelled = False
         
         def cancel_download():
-            nonlocal cancelled
-            cancelled = True
-            if process:
+            self.cancelled = True
+            if self.process:
                 try:
-                    process.terminate()
-                    status_label.config(text="❌ Téléchargement annulé")
+                    self.process.terminate()
+                    self.progress_status.config(text="❌ Téléchargement annulé")
                 except:
                     pass
-            cancel_button.config(state='disabled', text="Annulation...")
+            self.cancel_button.config(state='disabled', text="Annulation...")
         
-        cancel_button.config(command=cancel_download)
+        self.cancel_button.config(command=cancel_download, state='normal')
         
         def run_download():
-            nonlocal process, cancelled
-            
             try:
                 # Commande yt-dlp avec le format selector et le master.m3u8
                 cmd = ['yt-dlp', '-N', '8', '--newline', '--progress', 
@@ -530,20 +554,21 @@ class StreamFormatSelector(tk.Toplevel):
                 # Debug: afficher la commande
                 print(f"Commande yt-dlp: {' '.join(cmd)}")
                 
-                process = subprocess.Popen(cmd, 
+                self.process = subprocess.Popen(cmd, 
                                           stdout=subprocess.PIPE, 
-                                          stderr=subprocess.PIPE,
+                                          stderr=subprocess.STDOUT,
                                           universal_newlines=True,
                                           bufsize=1)
                 
                 error_output = []
                 
                 # Parser la sortie pour la progression
-                for line in process.stdout:
-                    if cancelled:
+                for line in self.process.stdout:
+                    if self.cancelled:
                         break
                     
                     line = line.strip()
+                    error_output.append(line + "\n")
                     
                     # Parser yt-dlp
                     if '[download]' in line and '%' in line:
@@ -552,68 +577,76 @@ class StreamFormatSelector(tk.Toplevel):
                                 percent_match = re.search(r'(\d+\.?\d*)%', line)
                                 if percent_match:
                                     percent = float(percent_match.group(1))
-                                    progress_window.after(0, lambda p=percent: progress_bar.config(value=p))
-                                    progress_window.after(0, lambda p=percent: percent_label.config(text=f"{p:.1f}%"))
+                                    self.after(0, lambda p=percent: self.progress_bar.config(value=p))
+                                    self.after(0, lambda p=percent: self.progress_percent.config(text=f"{p:.1f}%"))
                                     
                                 # Extraire la taille et vitesse
                                 size_match = re.search(r'of\s+~?([\d.]+\w+)', line)
                                 speed_match = re.search(r'at\s+([\d.]+\w+/s)', line)
                                 
                                 status_text = "Téléchargement en cours"
-                                if size_match:
-                                    status_text += f" - Taille: {size_match.group(1)}"
                                 if speed_match:
                                     status_text += f" - Vitesse: {speed_match.group(1)}"
+                                if size_match:
+                                    status_text += f" - Taille: {size_match.group(1)}"
                                 
-                                progress_window.after(0, lambda t=status_text: status_label.config(text=t))
+                                self.after(0, lambda t=status_text: self.progress_status.config(text=t))
                             except:
                                 pass
                 
-                process.wait()
+                self.process.wait()
                 
-                # Lire stderr pour les erreurs
-                stderr_output = process.stderr.read()
-                if stderr_output:
-                    print(f"Erreur stderr: {stderr_output}")
+                stderr_output = ''.join(error_output[-50:])
                 
-                if cancelled:
-                    progress_window.after(0, lambda: progress_window.destroy())
+                if self.cancelled:
+                    self.download_in_progress = False
+                    self.after(0, lambda: self.download_btn.config(state='normal'))
                     return
                 
-                if process.returncode == 0:
-                    progress_window.after(0, lambda: progress_bar.config(value=100))
-                    progress_window.after(0, lambda: percent_label.config(text="100%"))
-                    progress_window.after(0, lambda: status_label.config(text=f"✅ Téléchargement terminé !"))
-                    progress_window.after(0, lambda: cancel_button.config(text="Fermer", command=progress_window.destroy))
+                if self.process.returncode == 0:
+                    self.after(0, lambda: self.progress_bar.config(value=100))
+                    self.after(0, lambda: self.progress_percent.config(text="100%"))
+                    self.after(0, lambda: self.progress_status.config(text=f"✅ Téléchargement terminé !"))
+                    self.after(0, lambda: self.cancel_button.config(text="Masquer", command=self.hide_progress))
                     
-                    # Auto-fermeture après 3 secondes
-                    progress_window.after(3000, progress_window.destroy)
-                    
+                    self.download_in_progress = False
+                    self.after(0, lambda: self.download_btn.config(state='normal'))
                     self.after(0, lambda: messagebox.showinfo("Succès", 
                         f"Téléchargement terminé avec {tool_name}!\n\nFichier: {output_filename}"))
                 else:
-                    if not cancelled:
+                    if not self.cancelled:
                         error_msg = stderr_output if stderr_output else "Erreur inconnue"
-                        progress_window.after(0, lambda: status_label.config(text=f"❌ Erreur lors du téléchargement"))
-                        progress_window.after(0, lambda: cancel_button.config(text="Fermer", command=progress_window.destroy))
+                        self.after(0, lambda: self.progress_status.config(text=f"❌ Erreur lors du téléchargement"))
+                        self.after(0, lambda: self.cancel_button.config(text="Masquer", command=self.hide_progress))
+                        self.download_in_progress = False
+                        self.after(0, lambda: self.download_btn.config(state='normal'))
                         self.after(0, lambda: messagebox.showerror("Erreur de téléchargement", 
                             f"Commande: yt-dlp -f {format_selector} ...\n\n"
-                            f"Code erreur: {process.returncode}\n\n"
+                            f"Code erreur: {self.process.returncode}\n\n"
                             f"Message:\n{error_msg[:500]}"))
                         
             except FileNotFoundError:
-                progress_window.after(0, lambda: progress_window.destroy())
+                self.download_in_progress = False
+                self.after(0, lambda: self.download_btn.config(state='normal'))
+                self.after(0, lambda: self.progress_frame.pack_forget())
                 self.after(0, lambda: messagebox.showerror("Erreur", 
                     "yt-dlp non trouvé!\n\n"
                     "Installation:\n"
                     "pip install yt-dlp"))
             except Exception as e:
-                progress_window.after(0, lambda: progress_window.destroy())
+                self.download_in_progress = False
+                self.after(0, lambda: self.download_btn.config(state='normal'))
+                self.after(0, lambda: self.progress_frame.pack_forget())
                 self.after(0, lambda: messagebox.showerror("Erreur", f"Erreur: {str(e)}"))
         
         # Lancer le téléchargement dans un thread
         thread = threading.Thread(target=run_download, daemon=True)
         thread.start()
+    
+    def hide_progress(self):
+        """Masquer la frame de progression"""
+        self.progress_frame.pack_forget()
+        self.download_btn.config(state='normal')
 
 class PCloudBrowser:
     def __init__(self, root):
@@ -628,8 +661,25 @@ class PCloudBrowser:
         self.create_widgets()
         
     def create_widgets(self):
-        # Frame pour le token
-        token_frame = ttk.Frame(self.root, padding="10")
+        # Menu
+        menubar = tk.Menu(self.root)
+        help_menu = tk.Menu(menubar, tearoff=0)
+        help_menu.add_command(label="A propos", command=self.show_about)
+        menubar.add_cascade(label="Aide", menu=help_menu)
+        self.root.config(menu=menubar)
+
+        # Notebook principal
+        self.notebook = ttk.Notebook(self.root)
+        self.notebook.pack(fill=tk.BOTH, expand=True)
+
+        self.general_tab = ttk.Frame(self.notebook)
+        self.hls_tab = ttk.Frame(self.notebook)
+
+        self.notebook.add(self.general_tab, text="Général")
+        self.notebook.add(self.hls_tab, text="HLS")
+
+        # Frame pour le token (onglet Général)
+        token_frame = ttk.Frame(self.general_tab, padding="10")
         token_frame.pack(fill=tk.X)
         
         ttk.Label(token_frame, text="Token PCloud:").pack(side=tk.LEFT, padx=5)
@@ -640,8 +690,8 @@ class PCloudBrowser:
         ttk.Button(token_frame, text="Se connecter", command=self.connect).pack(side=tk.LEFT, padx=5)
         ttk.Button(token_frame, text="Rafraîchir", command=self.refresh_tree).pack(side=tk.LEFT, padx=5)
         
-        # Frame principal avec splitter
-        main_paned = ttk.PanedWindow(self.root, orient=tk.HORIZONTAL)
+        # Frame principal avec splitter (onglet Général)
+        main_paned = ttk.PanedWindow(self.general_tab, orient=tk.HORIZONTAL)
         main_paned.pack(fill=tk.BOTH, expand=True, padx=10, pady=5)
         
         # Frame gauche - Arborescence
@@ -707,6 +757,20 @@ class PCloudBrowser:
         status_bar.pack(side=tk.BOTTOM, fill=tk.X)
         
         self.current_link = None
+
+        # Panneau HLS (onglet HLS)
+        self.hls_panel = StreamFormatPanel(self.hls_tab)
+        self.hls_panel.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
+
+    def show_about(self):
+        """Afficher la boite A propos"""
+        messagebox.showinfo(
+            "A propos",
+            "PCloud Browser & Streamer\n"
+            "Copyright (c) 2026 PetiK\n\n"
+            "Application graphique pour naviguer dans PCloud,\n"
+            "extraire des liens HLS et telecharger des videos."
+        )
         
     def connect(self):
         """Se connecter à PCloud avec le token"""
@@ -722,7 +786,8 @@ class PCloudBrowser:
             # Test de connexion
             response = requests.get(
                 f"{self.api_base}userinfo",
-                params={'auth': self.token}
+                params={'auth': self.token},
+                timeout=DEFAULT_TIMEOUT
             )
             data = response.json()
             
@@ -749,7 +814,8 @@ class PCloudBrowser:
         try:
             response = requests.get(
                 f"{self.api_base}listfolder",
-                params={'auth': self.token, 'folderid': 0}
+                params={'auth': self.token, 'folderid': 0},
+                timeout=DEFAULT_TIMEOUT
             )
             data = response.json()
             
@@ -823,7 +889,8 @@ class PCloudBrowser:
         try:
             response = requests.get(
                 f"{self.api_base}listfolder",
-                params={'auth': self.token, 'folderid': folder_id}
+                params={'auth': self.token, 'folderid': folder_id},
+                timeout=DEFAULT_TIMEOUT
             )
             data = response.json()
             
@@ -902,7 +969,8 @@ class PCloudBrowser:
                     'fileid': file_id,
                     'transcodeahead': 'true',
                     'mediatype': 'video'
-                }
+                },
+                timeout=DEFAULT_TIMEOUT
             )
             data = response.json()
             
@@ -932,8 +1000,9 @@ class PCloudBrowser:
                         self.info_text.insert(tk.END, f"🎬 Ouverture du sélecteur de formats...\n\n")
                         self.info_text.see(tk.END)
                         
-                        # Ouvrir le dialogue de sélection des formats
-                        selector = StreamFormatSelector(self.root, hls_url, filename)
+                        # Charger le panneau HLS dans l'onglet
+                        self.hls_panel.load_hls(hls_url, filename)
+                        self.notebook.select(self.hls_tab)
                         
                         # Aussi afficher les infos de base
                         self.info_text.insert(tk.END, f"📄 Lien master.m3u8:\n{hls_url}\n\n")
@@ -980,7 +1049,8 @@ class PCloudBrowser:
             # Obtenir le lien de streaming
             response = requests.get(
                 f"{self.api_base}getfilelink",
-                params={'auth': self.token, 'fileid': file_id}
+                params={'auth': self.token, 'fileid': file_id},
+                timeout=DEFAULT_TIMEOUT
             )
             data = response.json()
             
@@ -1028,7 +1098,8 @@ class PCloudBrowser:
         try:
             response = requests.get(
                 f"{self.api_base}getfilelink",
-                params={'auth': self.token, 'fileid': file_id, 'forcedownload': 1}
+                params={'auth': self.token, 'fileid': file_id, 'forcedownload': 1},
+                timeout=DEFAULT_TIMEOUT
             )
             data = response.json()
             
