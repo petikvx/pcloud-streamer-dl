@@ -36,6 +36,7 @@ class StreamFormatPanel(ttk.Frame):
         if hasattr(self, 'loading_label'):
             self.loading_label.config(text="Chargement des formats...")
         self.clear_panel_content()
+        self.clear_logs()
         self.load_formats_async()
 
     def load_formats_async(self):
@@ -65,6 +66,8 @@ class StreamFormatPanel(ttk.Frame):
         self.file_label.pack(pady=2)
         self.loading_label = ttk.Label(main_frame, text="Chargement des formats...", font=("Arial", 9))
         self.loading_label.pack(pady=2)
+        self.meta_label = ttk.Label(main_frame, text="", font=("Arial", 9))
+        self.meta_label.pack(pady=2)
         
         # Frame pour les formats
         format_frame = ttk.Frame(main_frame)
@@ -146,6 +149,13 @@ class StreamFormatPanel(ttk.Frame):
         
         self.cancel_button = ttk.Button(self.progress_frame, text="Annuler le téléchargement")
         self.cancel_button.pack(pady=5)
+
+        # Frame pour les logs
+        log_frame = ttk.LabelFrame(main_frame, text="Logs", padding="10")
+        log_frame.pack(fill=tk.BOTH, expand=False, pady=5)
+
+        self.log_text = scrolledtext.ScrolledText(log_frame, wrap=tk.WORD, height=4)
+        self.log_text.pack(fill=tk.BOTH, expand=True)
         
         # Boutons
         button_frame = ttk.Frame(main_frame)
@@ -163,6 +173,9 @@ class StreamFormatPanel(ttk.Frame):
 
         self.video_formats = []
         self.audio_formats = []
+        self.hls_meta = {}
+
+        self.log("Chargement des formats via yt-dlp -J...")
 
         cmd = ['yt-dlp', '-J', self.hls_url]
         result = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
@@ -172,6 +185,10 @@ class StreamFormatPanel(ttk.Frame):
 
         data = json.loads(result.stdout)
         formats = data.get('formats', [])
+        self.hls_meta = {
+            'duration': data.get('duration_string') or data.get('duration'),
+            'format_count': len(formats)
+        }
 
         for fmt in formats:
             format_id = fmt.get('format_id')
@@ -205,7 +222,8 @@ class StreamFormatPanel(ttk.Frame):
                     'id': format_id,
                     'name': name,
                     'language': language,
-                    'channels': fmt.get('audio_channels')
+                    'channels': fmt.get('audio_channels'),
+                    'quality': (fmt.get('format_note') or '').lower()
                 }
                 abr = fmt.get('abr')
                 if abr:
@@ -238,12 +256,26 @@ class StreamFormatPanel(ttk.Frame):
 
         self.after(0, self.display_formats)
 
+    def log(self, message):
+        """Ajouter un message dans la zone de logs"""
+        if not hasattr(self, 'log_text'):
+            return
+        self.log_text.insert(tk.END, message + "\n")
+        self.log_text.see(tk.END)
+
+    def clear_logs(self):
+        """Effacer les logs"""
+        if hasattr(self, 'log_text'):
+            self.log_text.delete(1.0, tk.END)
+
     def clear_panel_content(self):
         """Nettoyer les listes et la zone de commande"""
         self.video_tree.delete(*self.video_tree.get_children())
         self.audio_listbox.delete(0, tk.END)
         self.cmd_text.delete(1.0, tk.END)
         self.selected_video.set("")
+        if hasattr(self, 'meta_label'):
+            self.meta_label.config(text="")
 
     def clear_panel(self):
         """Réinitialiser l'affichage du panneau"""
@@ -265,6 +297,15 @@ class StreamFormatPanel(ttk.Frame):
         self.audio_listbox.delete(0, tk.END)
         if hasattr(self, 'loading_label'):
             self.loading_label.config(text="Formats chargés")
+        if hasattr(self, 'meta_label'):
+            duration = self.hls_meta.get('duration') if hasattr(self, 'hls_meta') else None
+            count = self.hls_meta.get('format_count') if hasattr(self, 'hls_meta') else None
+            meta_parts = []
+            if duration:
+                meta_parts.append(f"Duree: {duration}")
+            if count is not None:
+                meta_parts.append(f"Formats: {count}")
+            self.meta_label.config(text=" | ".join(meta_parts))
         # Afficher les vidéos
         for idx, fmt in enumerate(self.video_formats):
             values = (
@@ -321,13 +362,33 @@ class StreamFormatPanel(ttk.Frame):
                     display_text += " [7.1]"
             
             self.audio_listbox.insert(tk.END, display_text)
-            
-            # Sélectionner le premier audio par défaut
-            if idx == 0:
-                self.audio_listbox.selection_set(0)
+
+        # Sélectionner le meilleur audio FR par défaut
+        best_idx = None
+        best_score = -1
+        for idx, audio in enumerate(self.audio_formats):
+            lang = (audio.get('language') or '').lower()
+            if 'french' not in lang and 'fr' not in lang:
+                continue
+            score = audio.get('bandwidth', 0)
+            quality = (audio.get('quality') or '').lower()
+            if 'high' in quality:
+                score += 100000
+            elif 'medium' in quality:
+                score += 50000
+            if score > best_score:
+                best_score = score
+                best_idx = idx
+
+        if best_idx is None and self.audio_formats:
+            best_idx = 0
+
+        if best_idx is not None:
+            self.audio_listbox.selection_set(best_idx)
         
         # Générer la commande initiale
         self.generate_command()
+        self.log("Formats affichés dans l'interface")
     
     def on_video_select(self, event):
         """Gérer la sélection d'un format vidéo"""
@@ -393,12 +454,14 @@ class StreamFormatPanel(ttk.Frame):
                 channels_info = ""
                 if 'channels' in audio:
                     channels = audio['channels']
-                    if channels == "2":
-                        channels_info = " [Stereo]"
-                    elif channels.startswith("6"):
-                        channels_info = " [5.1]"
-                    elif channels.startswith("8"):
-                        channels_info = " [7.1]"
+                    if channels is not None:
+                        channels = str(channels)
+                        if channels == "2":
+                            channels_info = " [Stereo]"
+                        elif channels.startswith("6"):
+                            channels_info = " [5.1]"
+                        elif channels.startswith("8"):
+                            channels_info = " [7.1]"
                 
                 self.cmd_text.insert(tk.END, f"   - {audio.get('id')} {audio.get('name')} ({audio.get('language')}){quality_info}{channels_info}\n")
             self.cmd_text.insert(tk.END, "\n")
@@ -553,6 +616,7 @@ class StreamFormatPanel(ttk.Frame):
                 
                 # Debug: afficher la commande
                 print(f"Commande yt-dlp: {' '.join(cmd)}")
+                self.log(f"Telechargement: {' '.join(cmd)}")
                 
                 self.process = subprocess.Popen(cmd, 
                                           stdout=subprocess.PIPE, 
@@ -613,6 +677,7 @@ class StreamFormatPanel(ttk.Frame):
                     self.after(0, lambda: self.download_btn.config(state='normal'))
                     self.after(0, lambda: messagebox.showinfo("Succès", 
                         f"Téléchargement terminé avec {tool_name}!\n\nFichier: {output_filename}"))
+                    self.log("Telechargement termine")
                 else:
                     if not self.cancelled:
                         error_msg = stderr_output if stderr_output else "Erreur inconnue"
@@ -624,6 +689,7 @@ class StreamFormatPanel(ttk.Frame):
                             f"Commande: yt-dlp -f {format_selector} ...\n\n"
                             f"Code erreur: {self.process.returncode}\n\n"
                             f"Message:\n{error_msg[:500]}"))
+                        self.log(f"Erreur telechargement: {error_msg[:200]}")
                         
             except FileNotFoundError:
                 self.download_in_progress = False
@@ -633,11 +699,13 @@ class StreamFormatPanel(ttk.Frame):
                     "yt-dlp non trouvé!\n\n"
                     "Installation:\n"
                     "pip install yt-dlp"))
+                self.log("Erreur: yt-dlp non trouve")
             except Exception as e:
                 self.download_in_progress = False
                 self.after(0, lambda: self.download_btn.config(state='normal'))
                 self.after(0, lambda: self.progress_frame.pack_forget())
                 self.after(0, lambda: messagebox.showerror("Erreur", f"Erreur: {str(e)}"))
+                self.log(f"Erreur: {str(e)}")
         
         # Lancer le téléchargement dans un thread
         thread = threading.Thread(target=run_download, daemon=True)
@@ -652,7 +720,7 @@ class PCloudBrowser:
     def __init__(self, root):
         self.root = root
         self.root.title("PCloud Browser & Streamer")
-        self.root.geometry("1200x700")
+        self.root.geometry("1200x680")
         
         self.token = None
         self.api_base = "https://eapi.pcloud.com/"  # Serveur européen
