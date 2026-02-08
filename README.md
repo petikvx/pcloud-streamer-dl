@@ -1,6 +1,6 @@
 # PCloud Browser & Streamer
 
-Application graphique Linux pour parcourir votre compte PCloud, extraire les liens de streaming HLS et télécharger vos vidéos avec sélection de qualité.
+Application graphique Linux pour parcourir votre compte PCloud, extraire les liens de streaming HLS et télécharger vos vidéos avec sélection de qualité, pistes audio et sous-titres.
 
 ## ✨ Fonctionnalités
 
@@ -16,10 +16,13 @@ Application graphique Linux pour parcourir votre compte PCloud, extraire les lie
 - 📋 **Commandes prêtes** : Génère automatiquement les commandes curl/wget/yt-dlp
 
 ### Sélection de formats (style yt-dlp)
-- 🎨 **Interface de sélection** : Dialogue interactif pour choisir la qualité vidéo et les pistes audio
+- 🎨 **Interface de sélection** : Onglet HLS intégré pour choisir la qualité vidéo, audio et sous-titres
 - 📊 **Informations complètes** : Affiche la résolution, FPS, bitrate, codec pour chaque format
 - 🔊 **Pistes audio multiples** : Sélection de plusieurs pistes audio (langues, qualités)
+- 💬 **Sous-titres** : Sélection et téléchargement des sous-titres disponibles
+- 🎛️ **Format de sortie** : Choix entre MKV (multi-audio, sous-titres intégrés) et MP4
 - 🆔 **IDs compatibles yt-dlp** : Utilise les vrais IDs de formats reconnus par yt-dlp
+- 🇫🇷 **Auto-sélection** : Pré-sélection automatique de la meilleure piste FR si disponible
 
 ### Téléchargement intégré
 - ⬇️ **Téléchargement direct** : Télécharge vos vidéos directement depuis l'interface
@@ -27,6 +30,8 @@ Application graphique Linux pour parcourir votre compte PCloud, extraire les lie
 - ⚡ **Connexions multiples** : Utilise yt-dlp avec 8 connexions parallèles (-N 8)
 - ❌ **Annulation** : Possibilité d'annuler le téléchargement en cours
 - 🎯 **Qualité précise** : Télécharge exactement la résolution et les pistes audio sélectionnées
+- 🧩 **MKV complet** : Multi-audio + sous-titres intégrés quand MKV est choisi
+- 🧾 **Logs intégrés** : Journal des actions dans l'onglet HLS
 
 ## 📋 Prérequis
 
@@ -128,7 +133,7 @@ chmod +x pcloud_browser.py
 
 #### 4. 🎯 Sélection des formats
 
-Une fenêtre s'ouvre avec :
+L'onglet HLS affiche :
 
 **Section Vidéo :**
 - Tableau avec ID, Résolution, FPS, Bitrate, Codec
@@ -140,6 +145,18 @@ Une fenêtre s'ouvre avec :
 - Format : `[ID] Nom (Langue) - Bitrate, qualité`
 - Exemple : `[v1a-French] 01.French (French) - 96k, low`
 - Sélection multiple possible (plusieurs langues/qualités)
+
+**Section Sous-titres :**
+- Liste des sous-titres disponibles (et auto si fournis)
+- Sélection multiple possible
+
+**Logs :**
+- La zone Logs affiche les commandes et messages importants
+
+**Format de sortie :**
+- Choisissez `mkv` ou `mp4` dans la barre d'actions
+- MKV conserve plusieurs pistes audio et peut intégrer les sous-titres
+- MP4 garde une seule piste audio et les sous-titres sont téléchargés séparément
 
 **Actions disponibles :**
 - **Générer commande** : Affiche les commandes yt-dlp/ffmpeg
@@ -160,9 +177,10 @@ Après avoir cliqué sur **"Télécharger"** :
 
 Le fichier est téléchargé dans le répertoire courant avec :
 - Le nom du fichier original (espaces remplacés par _)
-- Extension `.mp4`
+- Extension `.mkv` ou `.mp4` selon le choix
 - La résolution exacte sélectionnée
 - Les pistes audio choisies
+- Les sous-titres si sélectionnés (intégrés en MKV, fichiers séparés en MP4)
 
 ### 📋 Menu contextuel (Clic droit)
 
@@ -189,10 +207,10 @@ Détection automatique des extensions :
 - Authentification et gestion du token
 - Affichage des informations de fichiers
 
-**Classe `StreamFormatSelector`** : Sélecteur de formats
-- Appelle `yt-dlp -F` pour lister les formats disponibles
-- Parse la sortie pour extraire les IDs, résolutions, bitrates, codecs
-- Génère les commandes de téléchargement
+**Classe `StreamFormatPanel`** : Sélecteur de formats
+- Appelle `yt-dlp -J` pour récupérer les formats et sous-titres
+- Parse le JSON pour extraire les IDs, résolutions, bitrates, codecs
+- Génère les commandes de téléchargement avec format de sortie
 - Lance le téléchargement avec suivi de progression
 
 ### API PCloud utilisées
@@ -206,29 +224,39 @@ Détection automatique des extensions :
 
 Commande générée :
 ```bash
-yt-dlp -N 8 -f 'VIDEO_ID+AUDIO_ID1+AUDIO_ID2' MASTER_M3U8_URL -o OUTPUT.mp4
+yt-dlp -N 8 --merge-output-format mkv --audio-multistreams \
+   -f 'VIDEO_ID+AUDIO_ID1+AUDIO_ID2' MASTER_M3U8_URL -o OUTPUT.mkv
+```
+
+Avec sous-titres intégrés (MKV) :
+```bash
+yt-dlp -N 8 --merge-output-format mkv --audio-multistreams \
+   -f 'VIDEO_ID+AUDIO_ID1' --write-subs --sub-langs 'fr,en' --sub-format best --embed-subs \
+   MASTER_M3U8_URL -o OUTPUT.mkv
 ```
 
 Paramètres :
 - `-N 8` : 8 connexions parallèles pour accélérer le téléchargement
 - `-f 'ID+ID'` : Format selector avec IDs vidéo + audio
 - `--newline --progress` : Affichage de la progression
+- `--merge-output-format` : Choix du conteneur (`mkv` ou `mp4`)
+- `--audio-multistreams` : Conserve plusieurs pistes audio (MKV)
 
 ### Exemples de format selector
 
 **Vidéo seule :**
 ```bash
-yt-dlp -f '2628' https://.../master.m3u8 -o video.mp4
+yt-dlp -f '2628' https://.../master.m3u8 -o video.mkv
 ```
 
 **Vidéo + 1 audio :**
 ```bash
-yt-dlp -f '2628+v1a-French' https://.../master.m3u8 -o video.mp4
+yt-dlp -f '2628+v1a-French' https://.../master.m3u8 -o video.mkv
 ```
 
 **Vidéo + plusieurs audios :**
 ```bash
-yt-dlp -f '3660+v1a-French+v1a-English' https://.../master.m3u8 -o video.mp4
+yt-dlp -f '3660+v1a-French+v1a-English' https://.../master.m3u8 -o video.mkv
 ```
 
 ## 📝 Exemples d'utilisation

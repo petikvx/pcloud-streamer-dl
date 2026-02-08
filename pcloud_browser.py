@@ -21,8 +21,10 @@ class StreamFormatPanel(ttk.Frame):
         self.filename = None
         self.video_formats = []
         self.audio_formats = []
+        self.subtitle_tracks = []
         self.selected_video = tk.StringVar()
         self.selected_audio = []
+        self.output_format = tk.StringVar(value="mkv")
         self.download_in_progress = False
         
         self.create_widgets()
@@ -109,24 +111,40 @@ class StreamFormatPanel(ttk.Frame):
         
         # Section audio
         ttk.Separator(format_frame, orient='horizontal').pack(fill=tk.X, pady=10)
-        
-        audio_label = ttk.Label(format_frame, text="🔊 Pistes Audio:", font=("Arial", 10, "bold"))
-        audio_label.pack(anchor=tk.W, pady=5)
-        
-        # Frame avec scrollbar pour les checkboxes audio
-        audio_canvas_frame = ttk.Frame(format_frame)
-        audio_canvas_frame.pack(fill=tk.BOTH, expand=True)
-        
-        audio_scroll_y = ttk.Scrollbar(audio_canvas_frame)
+
+        audio_sub_frame = ttk.Frame(format_frame)
+        audio_sub_frame.pack(fill=tk.BOTH, expand=True)
+        audio_sub_frame.columnconfigure(0, weight=1)
+        audio_sub_frame.columnconfigure(1, weight=1)
+
+        audio_frame = ttk.LabelFrame(audio_sub_frame, text="🔊 Pistes Audio:")
+        audio_frame.grid(row=0, column=0, sticky="nsew", padx=(0, 6))
+        subtitle_frame = ttk.LabelFrame(audio_sub_frame, text="💬 Sous-titres:")
+        subtitle_frame.grid(row=0, column=1, sticky="nsew", padx=(6, 0))
+
+        audio_scroll_y = ttk.Scrollbar(audio_frame)
         audio_scroll_y.pack(side=tk.RIGHT, fill=tk.Y)
-        
-        self.audio_listbox = tk.Listbox(audio_canvas_frame, 
-                                         selectmode=tk.MULTIPLE,
-                                         height=3,
-                                         yscrollcommand=audio_scroll_y.set)
+
+        self.audio_listbox = tk.Listbox(audio_frame,
+                         selectmode=tk.MULTIPLE,
+                         height=6,
+                         exportselection=False,
+                         yscrollcommand=audio_scroll_y.set)
         self.audio_listbox.pack(fill=tk.BOTH, expand=True)
         audio_scroll_y.config(command=self.audio_listbox.yview)
         self.audio_listbox.bind('<<ListboxSelect>>', lambda event: self.generate_command())
+
+        subtitle_scroll_y = ttk.Scrollbar(subtitle_frame)
+        subtitle_scroll_y.pack(side=tk.RIGHT, fill=tk.Y)
+
+        self.subtitle_listbox = tk.Listbox(subtitle_frame,
+                   selectmode=tk.MULTIPLE,
+                   height=6,
+                   exportselection=False,
+                   yscrollcommand=subtitle_scroll_y.set)
+        self.subtitle_listbox.pack(fill=tk.BOTH, expand=True)
+        subtitle_scroll_y.config(command=self.subtitle_listbox.yview)
+        self.subtitle_listbox.bind('<<ListboxSelect>>', lambda event: self.generate_command())
         
         # Frame pour les commandes
         cmd_frame = ttk.LabelFrame(main_frame, text="Commande de téléchargement", padding="10")
@@ -160,6 +178,15 @@ class StreamFormatPanel(ttk.Frame):
         # Boutons
         button_frame = ttk.Frame(main_frame)
         button_frame.pack(fill=tk.X, pady=5)
+
+        ttk.Label(button_frame, text="Format:").pack(side=tk.LEFT, padx=5)
+        format_combo = ttk.Combobox(button_frame,
+                        values=["mkv", "mp4"],
+                        state="readonly",
+                        width=6,
+                        textvariable=self.output_format)
+        format_combo.pack(side=tk.LEFT)
+        format_combo.bind('<<ComboboxSelected>>', lambda event: self.generate_command())
         
         ttk.Button(button_frame, text="Générer commande", command=self.generate_command).pack(side=tk.LEFT, padx=5)
         ttk.Button(button_frame, text="Copier commande", command=self.copy_command).pack(side=tk.LEFT, padx=5)
@@ -173,6 +200,7 @@ class StreamFormatPanel(ttk.Frame):
 
         self.video_formats = []
         self.audio_formats = []
+        self.subtitle_tracks = []
         self.hls_meta = {}
 
         self.log("Chargement des formats via yt-dlp -J...")
@@ -185,10 +213,27 @@ class StreamFormatPanel(ttk.Frame):
 
         data = json.loads(result.stdout)
         formats = data.get('formats', [])
+        subtitles = data.get('subtitles', {})
+        auto_captions = data.get('automatic_captions', {})
         self.hls_meta = {
             'duration': data.get('duration_string') or data.get('duration'),
             'format_count': len(formats)
         }
+
+        def add_subtitles(src, is_auto=False):
+            for lang, tracks in (src or {}).items():
+                for track in tracks:
+                    ext = track.get('ext') or 'vtt'
+                    name = track.get('name') or lang
+                    self.subtitle_tracks.append({
+                        'lang': lang,
+                        'name': name,
+                        'ext': ext,
+                        'is_auto': is_auto
+                    })
+
+        add_subtitles(subtitles, is_auto=False)
+        add_subtitles(auto_captions, is_auto=True)
 
         for fmt in formats:
             format_id = fmt.get('format_id')
@@ -272,6 +317,8 @@ class StreamFormatPanel(ttk.Frame):
         """Nettoyer les listes et la zone de commande"""
         self.video_tree.delete(*self.video_tree.get_children())
         self.audio_listbox.delete(0, tk.END)
+        if hasattr(self, 'subtitle_listbox'):
+            self.subtitle_listbox.delete(0, tk.END)
         self.cmd_text.delete(1.0, tk.END)
         self.selected_video.set("")
         if hasattr(self, 'meta_label'):
@@ -295,6 +342,8 @@ class StreamFormatPanel(ttk.Frame):
         """Afficher les formats dans l'interface"""
         self.video_tree.delete(*self.video_tree.get_children())
         self.audio_listbox.delete(0, tk.END)
+        if hasattr(self, 'subtitle_listbox'):
+            self.subtitle_listbox.delete(0, tk.END)
         if hasattr(self, 'loading_label'):
             self.loading_label.config(text="Formats chargés")
         if hasattr(self, 'meta_label'):
@@ -353,15 +402,25 @@ class StreamFormatPanel(ttk.Frame):
             
             # Ajouter info des channels si disponible
             if 'channels' in audio:
-                channels = str(audio['channels'])
-                if channels == "2":
-                    display_text += " [Stereo]"
-                elif channels.startswith("6"):
-                    display_text += " [5.1]"
-                elif channels.startswith("8"):
-                    display_text += " [7.1]"
+                channels = audio['channels']
+                if channels is not None:
+                    channels = str(channels)
+                    if channels == "2":
+                        display_text += " [Stereo]"
+                    elif channels.startswith("6"):
+                        display_text += " [5.1]"
+                    elif channels.startswith("8"):
+                        display_text += " [7.1]"
             
             self.audio_listbox.insert(tk.END, display_text)
+
+        # Afficher les sous-titres
+        for idx, sub in enumerate(self.subtitle_tracks):
+            auto_flag = "auto" if sub.get('is_auto') else "" 
+            label = f"[{sub.get('lang', '??')}] {sub.get('name', 'Unknown')} ({sub.get('ext', 'vtt')})"
+            if auto_flag:
+                label += " - auto"
+            self.subtitle_listbox.insert(tk.END, label)
 
         # Sélectionner le meilleur audio FR par défaut
         best_idx = None
@@ -422,6 +481,7 @@ class StreamFormatPanel(ttk.Frame):
         # Obtenir les sélections
         video_idx = self.selected_video.get()
         audio_indices = self.audio_listbox.curselection()
+        subtitle_indices = self.subtitle_listbox.curselection() if hasattr(self, 'subtitle_listbox') else []
         
         if not video_idx:
             self.cmd_text.insert(tk.END, "⚠️ Veuillez sélectionner une qualité vidéo\n")
@@ -429,6 +489,7 @@ class StreamFormatPanel(ttk.Frame):
         
         # Informations sur la sélection
         video_fmt = self.video_formats[int(video_idx)]
+        video_id = video_fmt.get('id', '')
         self.cmd_text.insert(tk.END, f"📹 Sélection Vidéo:\n")
         self.cmd_text.insert(tk.END, f"   Résolution: {video_fmt.get('resolution')}\n")
         self.cmd_text.insert(tk.END, f"   Bitrate: {video_fmt.get('tbr')}\n")
@@ -465,12 +526,35 @@ class StreamFormatPanel(ttk.Frame):
                 
                 self.cmd_text.insert(tk.END, f"   - {audio.get('id')} {audio.get('name')} ({audio.get('language')}){quality_info}{channels_info}\n")
             self.cmd_text.insert(tk.END, "\n")
+
+        if subtitle_indices:
+            self.cmd_text.insert(tk.END, f"💬 Sous-titres sélectionnés:\n")
+            for idx in subtitle_indices:
+                sub = self.subtitle_tracks[idx]
+                auto_flag = " (auto)" if sub.get('is_auto') else ""
+                self.cmd_text.insert(tk.END, f"   - {sub.get('lang')} {sub.get('name')} ({sub.get('ext')}){auto_flag}\n")
+            self.cmd_text.insert(tk.END, "\n")
         
-        # Préparer le nom de fichier avec .mp4
+        output_format = self.output_format.get() or "mkv"
+        if output_format == "mp4" and (len(audio_indices) > 1 or subtitle_indices):
+            self.cmd_text.insert(tk.END, "⚠️ MP4 ne garde qu'une seule piste audio et ne supporte pas l'integration des sous-titres.\n")
+            self.cmd_text.insert(tk.END, "   Pour plusieurs pistes audio/sous-titres, utilisez MKV.\n\n")
+
+        # Construire le format selector
+        audio_ids = [self.audio_formats[idx].get('id', '') for idx in audio_indices]
+        if output_format == "mp4" and audio_ids:
+            audio_ids = [audio_ids[0]]
+
+        if audio_ids:
+            format_selector = video_id + '+' + '+'.join(audio_ids)
+        else:
+            format_selector = video_id + '+bestaudio'
+
+        # Préparer le nom de fichier
         import os
         base_name = os.path.splitext(self.filename)[0]  # Retirer l'extension existante
         safe_filename = base_name.replace(' ', '_').replace("'", "").replace('"', '')
-        output_filename = f"{safe_filename}.mp4"
+        output_filename = f"{safe_filename}.{output_format}"
         
         # Obtenir l'URL du variant vidéo sélectionné
         from urllib.parse import urljoin
@@ -479,24 +563,38 @@ class StreamFormatPanel(ttk.Frame):
             selected_stream_url = urljoin(self.hls_url, variant_url)
         else:
             selected_stream_url = self.hls_url
-        
         self.cmd_text.insert(tk.END, f"📝 Fichier de sortie: {output_filename}\n")
         self.cmd_text.insert(tk.END, f"🎯 URL du stream sélectionné:\n{selected_stream_url}\n\n")
-        
+
         self.cmd_text.insert(tk.END, f"{'='*70}\n")
         self.cmd_text.insert(tk.END, f"🎬 COMMANDES DE TÉLÉCHARGEMENT\n")
         self.cmd_text.insert(tk.END, f"{'='*70}\n\n")
         
         # Commande yt-dlp optimisée (recommandée)
         self.cmd_text.insert(tk.END, f"📥 Avec yt-dlp -N 8 (recommandé - 8 connexions parallèles):\n")
-        yt_dlp_cmd = f"yt-dlp -N 8 '{selected_stream_url}' -o '{output_filename}'"
+        yt_dlp_cmd = f"yt-dlp -N 8 --merge-output-format {output_format}"
+        if output_format == "mkv":
+            yt_dlp_cmd += " --audio-multistreams"
+        if subtitle_indices:
+            sub_langs = ",".join([self.subtitle_tracks[i].get('lang') for i in subtitle_indices])
+            yt_dlp_cmd += f" --write-subs --sub-langs '{sub_langs}' --sub-format best"
+            if output_format == "mkv":
+                yt_dlp_cmd += " --embed-subs"
+        yt_dlp_cmd += f" -f '{format_selector}' '{selected_stream_url}' -o '{output_filename}'"
         self.cmd_text.insert(tk.END, f"{yt_dlp_cmd}\n\n")
         
         # Commande yt-dlp avec format spécifique
         self.cmd_text.insert(tk.END, f"📥 Avec yt-dlp -N 8 (contrôle qualité):\n")
-        resolution = video_fmt.get('resolution', '')
-        height = resolution.split('x')[1] if 'x' in resolution and resolution else '9999'
-        yt_dlp_format_cmd = f"yt-dlp -N 8 -f 'worstvideo[height>={int(height)-50}]+bestaudio' '{selected_stream_url}' -o '{output_filename}'"
+        yt_dlp_format_cmd = f"yt-dlp -N 8 --merge-output-format {output_format}"
+        if output_format == "mkv":
+            yt_dlp_format_cmd += " --audio-multistreams"
+        yt_dlp_format_cmd += f" -f '{format_selector}'"
+        if subtitle_indices:
+            sub_langs = ",".join([self.subtitle_tracks[i].get('lang') for i in subtitle_indices])
+            yt_dlp_format_cmd += f" --write-subs --sub-langs '{sub_langs}' --sub-format best"
+            if output_format == "mkv":
+                yt_dlp_format_cmd += " --embed-subs"
+        yt_dlp_format_cmd += f" '{selected_stream_url}' -o '{output_filename}'"
         self.cmd_text.insert(tk.END, f"{yt_dlp_format_cmd}\n\n")
         
         # Commande ffmpeg
@@ -508,7 +606,6 @@ class StreamFormatPanel(ttk.Frame):
         self.cmd_text.insert(tk.END, f"📥 Avec ffmpeg (ré-encodage si nécessaire):\n")
         ffmpeg_reencode_cmd = f"ffmpeg -i '{selected_stream_url}' -c:v libx264 -c:a aac '{output_filename}'"
         self.cmd_text.insert(tk.END, f"{ffmpeg_reencode_cmd}\n\n")
-        
         # Commande wget + ffmpeg (alternative)
         self.cmd_text.insert(tk.END, f"📥 Alternative avec aria2c (téléchargement multi-connexions):\n")
         aria2_cmd = f"aria2c -x 8 -s 8 '{selected_stream_url}' -o segments.m3u8 && ffmpeg -i segments.m3u8 -c copy '{output_filename}'"
@@ -556,25 +653,40 @@ class StreamFormatPanel(ttk.Frame):
         audio_ids = []
         for idx in audio_indices:
             audio_ids.append(self.audio_formats[idx].get('id', ''))
+
+        output_format = self.output_format.get() or "mkv"
+        if output_format == "mp4" and audio_ids:
+            audio_ids = [audio_ids[0]]
         
         # Construire le format selector
         if audio_ids:
             # Format: video_id+audio_id1+audio_id2...
             format_selector = video_id + '+' + '+'.join(audio_ids)
         else:
-            # Juste la vidéo
-            format_selector = video_id
+            # Video + meilleure piste audio
+            format_selector = video_id + '+bestaudio'
         
         # Préparer le nom de fichier
         import os
         base_name = os.path.splitext(self.filename)[0]
         safe_filename = base_name.replace(' ', '_').replace("'", "").replace('"', '')
-        output_filename = f"{safe_filename}.mp4"
+        output_filename = f"{safe_filename}.{output_format}"
+
+        # Sélectionner les sous-titres
+        subtitle_indices = self.subtitle_listbox.curselection() if hasattr(self, 'subtitle_listbox') else []
+        subtitle_langs = [self.subtitle_tracks[i].get('lang') for i in subtitle_indices]
+        extra_args = ['--merge-output-format', output_format]
+        if output_format == "mkv":
+            extra_args.append('--audio-multistreams')
+        if subtitle_langs:
+            extra_args += ['--write-subs', '--sub-langs', ','.join(subtitle_langs), '--sub-format', 'best']
+            if output_format == "mkv":
+                extra_args.append('--embed-subs')
         
         # Lancer directement le téléchargement avec le master.m3u8
-        self.start_download(output_filename, format_selector)
+        self.start_download(output_filename, format_selector, extra_args)
     
-    def start_download(self, output_filename, format_selector):
+    def start_download(self, output_filename, format_selector, extra_args=None):
         """Démarrer le téléchargement et afficher la progression"""
         # Afficher la frame de progression
         self.progress_frame.pack(fill=tk.X, pady=10)
@@ -609,9 +721,10 @@ class StreamFormatPanel(ttk.Frame):
         def run_download():
             try:
                 # Commande yt-dlp avec le format selector et le master.m3u8
-                cmd = ['yt-dlp', '-N', '8', '--newline', '--progress', 
-                       '-f', format_selector,
-                       self.hls_url, '-o', output_filename]
+                cmd = ['yt-dlp', '-N', '8', '--newline', '--progress']
+                if extra_args:
+                    cmd.extend(extra_args)
+                cmd.extend(['-f', format_selector, self.hls_url, '-o', output_filename])
                 tool_name = "yt-dlp"
                 
                 # Debug: afficher la commande
