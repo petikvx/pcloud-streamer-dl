@@ -23,6 +23,7 @@ Application graphique Linux pour parcourir votre compte PCloud, extraire les lie
 - 🎛️ **Format de sortie** : Choix entre MKV (multi-audio, sous-titres intégrés) et MP4
 - 🆔 **IDs compatibles yt-dlp** : Utilise les vrais IDs de formats reconnus par yt-dlp
 - 🇫🇷 **Auto-sélection** : Pré-sélection automatique de la meilleure piste FR si disponible
+- 🏷️ **Normalisation des langues** : Mapping auto des codes langue pour mkvmerge
 
 ### Téléchargement intégré
 - ⬇️ **Téléchargement direct** : Télécharge vos vidéos directement depuis l'interface (sans fenêtre de confirmation)
@@ -33,6 +34,7 @@ Application graphique Linux pour parcourir votre compte PCloud, extraire les lie
 - 🧩 **MKV complet** : Multi-audio + sous-titres intégrés quand MKV est choisi
 - 🧩 **Mode MKV Merge** : Téléchargement séparé (video/audio/sous-titres) puis assemblage via mkvmerge
 - 🧹 **Nettoyage optionnel** : Suppression automatique des sources après l'assemblage MKV
+- 📂 **Dossier de sortie** : Choix du dossier de sortie depuis l'interface
 - 🧾 **Logs intégrés** : Journal des actions dans l'onglet HLS
 
 ## 📋 Prérequis
@@ -164,6 +166,8 @@ L'onglet HLS affiche :
 - **Générer commande** : Affiche les commandes yt-dlp/ffmpeg
 - **Copier commande** : Copie la commande yt-dlp dans le presse-papier
 - **Télécharger** : Lance le téléchargement directement
+- **Dossier de sortie** : Choisissez ou modifiez le dossier de sortie
+- **Nettoyage sources (MKV Merge)** : Active la suppression des sources apres assemblage
 
 #### 5. ⬇️ Téléchargement
 
