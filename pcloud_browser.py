@@ -3,8 +3,9 @@
 PCloud Browser - Application graphique pour parcourir PCloud et extraire les liens streaming
 """
 
+import os
 import tkinter as tk
-from tkinter import ttk, messagebox, scrolledtext
+from tkinter import ttk, messagebox, scrolledtext, filedialog
 import requests
 import json
 import re
@@ -15,8 +16,9 @@ DEFAULT_TIMEOUT = 15
 class StreamFormatPanel(ttk.Frame):
     """Panneau pour sélectionner les formats vidéo et audio"""
     
-    def __init__(self, parent):
+    def __init__(self, parent, mode="hls"):
         super().__init__(parent)
+        self.mode = mode
         self.hls_url = None
         self.filename = None
         self.video_formats = []
@@ -25,6 +27,9 @@ class StreamFormatPanel(ttk.Frame):
         self.selected_video = tk.StringVar()
         self.selected_audio = []
         self.output_format = tk.StringVar(value="mkv")
+        self.output_dir = tk.StringVar(value=self.default_output_dir())
+        self.cleanup_sources_var = tk.BooleanVar(value=True)
+        self.last_output_path = None
         self.download_in_progress = False
         
         self.create_widgets()
@@ -70,6 +75,22 @@ class StreamFormatPanel(ttk.Frame):
         self.loading_label.pack(pady=2)
         self.meta_label = ttk.Label(main_frame, text="", font=("Arial", 9))
         self.meta_label.pack(pady=2)
+
+        output_frame = ttk.Frame(main_frame)
+        output_frame.pack(fill=tk.X, pady=5)
+        ttk.Label(output_frame, text="Dossier de sortie:").pack(side=tk.LEFT)
+        self.output_entry = ttk.Entry(output_frame, textvariable=self.output_dir)
+        self.output_entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=6)
+        ttk.Button(output_frame, text="Parcourir", command=self.browse_output_dir).pack(side=tk.LEFT)
+
+        if self.mode == "mkvmerge":
+            options_frame = ttk.Frame(main_frame)
+            options_frame.pack(fill=tk.X, pady=2)
+            ttk.Checkbutton(
+                options_frame,
+                text="Nettoyer sources apres MKV Merge",
+                variable=self.cleanup_sources_var
+            ).pack(side=tk.LEFT)
         
         # Frame pour les formats
         format_frame = ttk.Frame(main_frame)
@@ -187,12 +208,59 @@ class StreamFormatPanel(ttk.Frame):
                         textvariable=self.output_format)
         format_combo.pack(side=tk.LEFT)
         format_combo.bind('<<ComboboxSelected>>', lambda event: self.generate_command())
+        if self.mode == "mkvmerge":
+            self.output_format.set("mkv")
+            format_combo.config(state="disabled")
         
         ttk.Button(button_frame, text="Générer commande", command=self.generate_command).pack(side=tk.LEFT, padx=5)
         ttk.Button(button_frame, text="Copier commande", command=self.copy_command).pack(side=tk.LEFT, padx=5)
         self.download_btn = ttk.Button(button_frame, text="Télécharger", command=self.download)
         self.download_btn.pack(side=tk.LEFT, padx=5)
+        ttk.Button(button_frame, text="Ouvrir dossier", command=self.open_output_folder).pack(side=tk.LEFT, padx=5)
         ttk.Button(button_frame, text="Effacer", command=self.clear_panel).pack(side=tk.RIGHT, padx=5)
+
+    def default_output_dir(self):
+        downloads_dir = os.path.expanduser("~/Downloads")
+        if os.path.isdir(downloads_dir):
+            return downloads_dir
+        return os.getcwd()
+
+    def browse_output_dir(self):
+        start_dir = self.output_dir.get().strip() or os.getcwd()
+        chosen = filedialog.askdirectory(initialdir=start_dir, title="Choisir un dossier de sortie")
+        if chosen:
+            self.output_dir.set(chosen)
+            self.generate_command()
+
+    def get_output_dir(self):
+        return self.output_dir.get().strip() or os.getcwd()
+
+    def ensure_output_dir(self):
+        output_dir = self.get_output_dir()
+        try:
+            os.makedirs(output_dir, exist_ok=True)
+        except Exception as exc:
+            messagebox.showerror("Erreur", f"Impossible de creer le dossier de sortie:\n{output_dir}\n\n{exc}")
+            return None
+        return output_dir
+
+    def open_output_folder(self):
+        target_path = self.last_output_path
+        output_dir = os.path.dirname(target_path) if target_path else self.get_output_dir()
+        if not output_dir or not os.path.isdir(output_dir):
+            messagebox.showinfo("Info", "Aucun dossier de sortie disponible")
+            return
+        try:
+            import subprocess
+            import sys
+            if sys.platform.startswith("linux"):
+                subprocess.run(["xdg-open", output_dir], check=False)
+            elif sys.platform == "darwin":
+                subprocess.run(["open", output_dir], check=False)
+            elif sys.platform.startswith("win"):
+                os.startfile(output_dir)
+        except Exception as exc:
+            messagebox.showerror("Erreur", f"Impossible d'ouvrir le dossier:\n{output_dir}\n\n{exc}")
         
     def parse_master_m3u8(self):
         """Parser les formats disponibles via yt-dlp -J (JSON)"""
@@ -422,6 +490,9 @@ class StreamFormatPanel(ttk.Frame):
                 label += " - auto"
             self.subtitle_listbox.insert(tk.END, label)
 
+        if self.mode == "mkvmerge" and self.subtitle_tracks:
+            self.subtitle_listbox.selection_set(0, tk.END)
+
         # Sélectionner le meilleur audio FR par défaut
         best_idx = None
         best_score = -1
@@ -473,6 +544,10 @@ class StreamFormatPanel(ttk.Frame):
     def generate_command(self):
         """Générer la commande yt-dlp"""
         self.cmd_text.delete(1.0, tk.END)
+
+        if self.mode == "mkvmerge":
+            self.generate_command_mkvmerge()
+            return
 
         if not self.hls_url or not self.filename:
             self.cmd_text.insert(tk.END, "⚠️ Ouvrez un lien HLS pour afficher les formats\n")
@@ -555,6 +630,8 @@ class StreamFormatPanel(ttk.Frame):
         base_name = os.path.splitext(self.filename)[0]  # Retirer l'extension existante
         safe_filename = base_name.replace(' ', '_').replace("'", "").replace('"', '')
         output_filename = f"{safe_filename}.{output_format}"
+        output_dir = self.get_output_dir()
+        output_path = os.path.join(output_dir, output_filename)
         
         # Obtenir l'URL du variant vidéo sélectionné
         from urllib.parse import urljoin
@@ -563,7 +640,7 @@ class StreamFormatPanel(ttk.Frame):
             selected_stream_url = urljoin(self.hls_url, variant_url)
         else:
             selected_stream_url = self.hls_url
-        self.cmd_text.insert(tk.END, f"📝 Fichier de sortie: {output_filename}\n")
+        self.cmd_text.insert(tk.END, f"📝 Fichier de sortie: {output_path}\n")
         self.cmd_text.insert(tk.END, f"🎯 URL du stream sélectionné:\n{selected_stream_url}\n\n")
 
         self.cmd_text.insert(tk.END, f"{'='*70}\n")
@@ -580,7 +657,7 @@ class StreamFormatPanel(ttk.Frame):
             yt_dlp_cmd += f" --write-subs --sub-langs '{sub_langs}' --sub-format best"
             if output_format == "mkv":
                 yt_dlp_cmd += " --embed-subs"
-        yt_dlp_cmd += f" -f '{format_selector}' '{selected_stream_url}' -o '{output_filename}'"
+        yt_dlp_cmd += f" -f '{format_selector}' '{selected_stream_url}' -o '{output_path}'"
         self.cmd_text.insert(tk.END, f"{yt_dlp_cmd}\n\n")
         
         # Commande yt-dlp avec format spécifique
@@ -594,21 +671,21 @@ class StreamFormatPanel(ttk.Frame):
             yt_dlp_format_cmd += f" --write-subs --sub-langs '{sub_langs}' --sub-format best"
             if output_format == "mkv":
                 yt_dlp_format_cmd += " --embed-subs"
-        yt_dlp_format_cmd += f" '{selected_stream_url}' -o '{output_filename}'"
+        yt_dlp_format_cmd += f" '{selected_stream_url}' -o '{output_path}'"
         self.cmd_text.insert(tk.END, f"{yt_dlp_format_cmd}\n\n")
         
         # Commande ffmpeg
         self.cmd_text.insert(tk.END, f"📥 Avec ffmpeg (copie directe):\n")
-        ffmpeg_cmd = f"ffmpeg -i '{selected_stream_url}' -c copy '{output_filename}'"
+        ffmpeg_cmd = f"ffmpeg -i '{selected_stream_url}' -c copy '{output_path}'"
         self.cmd_text.insert(tk.END, f"{ffmpeg_cmd}\n\n")
         
         # Commande ffmpeg avec ré-encodage
         self.cmd_text.insert(tk.END, f"📥 Avec ffmpeg (ré-encodage si nécessaire):\n")
-        ffmpeg_reencode_cmd = f"ffmpeg -i '{selected_stream_url}' -c:v libx264 -c:a aac '{output_filename}'"
+        ffmpeg_reencode_cmd = f"ffmpeg -i '{selected_stream_url}' -c:v libx264 -c:a aac '{output_path}'"
         self.cmd_text.insert(tk.END, f"{ffmpeg_reencode_cmd}\n\n")
         # Commande wget + ffmpeg (alternative)
         self.cmd_text.insert(tk.END, f"📥 Alternative avec aria2c (téléchargement multi-connexions):\n")
-        aria2_cmd = f"aria2c -x 8 -s 8 '{selected_stream_url}' -o segments.m3u8 && ffmpeg -i segments.m3u8 -c copy '{output_filename}'"
+        aria2_cmd = f"aria2c -x 8 -s 8 '{selected_stream_url}' -o segments.m3u8 && ffmpeg -i segments.m3u8 -c copy '{output_path}'"
         self.cmd_text.insert(tk.END, f"{aria2_cmd}\n\n")
         
         # Commandes de lecture
@@ -621,7 +698,98 @@ class StreamFormatPanel(ttk.Frame):
         self.cmd_text.insert(tk.END, f"ffplay: ffplay '{selected_stream_url}'\n")
         
         # Stocker le nom de fichier pour le téléchargement
-        self.output_filename = output_filename
+        self.output_filename = output_path
+
+    def normalize_lang(self, lang_value):
+        """Normaliser le code langue pour mkvmerge"""
+        if not lang_value:
+            return None
+        lang = str(lang_value).strip().lower()
+        tokens = re.findall(r"[a-z]+", lang)
+        if "french" in tokens or "fr" in tokens or "fra" in tokens:
+            return "fr"
+        if "english" in tokens or "en" in tokens or "eng" in tokens:
+            return "en"
+        if "spanish" in tokens or "es" in tokens or "spa" in tokens:
+            return "es"
+        for token in tokens:
+            if len(token) == 2:
+                return token
+        return None
+
+    def generate_command_mkvmerge(self):
+        """Générer la commande mkvmerge + téléchargements séparés"""
+        if not self.hls_url or not self.filename:
+            self.cmd_text.insert(tk.END, "⚠️ Ouvrez un lien HLS pour afficher les formats\n")
+            return
+
+        video_idx = self.selected_video.get()
+        audio_indices = self.audio_listbox.curselection()
+        subtitle_indices = self.subtitle_listbox.curselection() if hasattr(self, 'subtitle_listbox') else []
+
+        if not video_idx:
+            self.cmd_text.insert(tk.END, "⚠️ Veuillez sélectionner une qualité vidéo\n")
+            return
+
+        video_fmt = self.video_formats[int(video_idx)]
+        video_id = video_fmt.get('id', '')
+
+        import os
+        base_name = os.path.splitext(self.filename)[0]
+        safe_filename = base_name.replace(' ', '_').replace("'", "").replace('"', '')
+        output_dir = self.get_output_dir()
+
+        video_file = os.path.join(output_dir, f"{safe_filename}.video.mp4")
+        audio_items = []
+        for idx in audio_indices:
+            audio = self.audio_formats[idx]
+            audio_id = audio.get('id', '')
+            audio_file = os.path.join(output_dir, f"{safe_filename}.audio.{audio_id}.m4a")
+            audio_items.append((audio_id, audio.get('language'), audio_file))
+
+        subtitle_langs = [self.subtitle_tracks[i].get('lang') for i in subtitle_indices]
+        subtitle_template = os.path.join(output_dir, f"{safe_filename}.sub.%(language)s.%(ext)s")
+
+        self.cmd_text.insert(tk.END, "📦 Mode MKV Merge (téléchargements séparés)\n\n")
+        self.cmd_text.insert(tk.END, f"📝 Sortie MKV: {os.path.join(output_dir, f'{safe_filename}.mkv')}\n")
+        self.cmd_text.insert(tk.END, f"🎯 URL du stream:\n{self.hls_url}\n\n")
+
+        self.cmd_text.insert(tk.END, f"{'='*70}\n")
+        self.cmd_text.insert(tk.END, "⬇️ TÉLÉCHARGEMENT SÉPARÉ\n")
+        self.cmd_text.insert(tk.END, f"{'='*70}\n\n")
+
+        self.cmd_text.insert(tk.END, "1) Vidéo (mp4)\n")
+        self.cmd_text.insert(tk.END, f"yt-dlp -N 8 -f '{video_id}' --remux-video mp4 '{self.hls_url}' -o '{video_file}'\n\n")
+
+        if audio_items:
+            self.cmd_text.insert(tk.END, "2) Audio (m4a)\n")
+            for audio_id, _lang, audio_file in audio_items:
+                self.cmd_text.insert(tk.END, f"yt-dlp -N 8 -f '{audio_id}' --extract-audio --audio-format m4a '{self.hls_url}' -o '{audio_file}'\n")
+            self.cmd_text.insert(tk.END, "\n")
+
+        if subtitle_langs:
+            sub_langs_str = ",".join(subtitle_langs)
+            self.cmd_text.insert(tk.END, "3) Sous-titres (vtt)\n")
+            self.cmd_text.insert(tk.END, "yt-dlp -N 8 --write-subs --skip-download --sub-format vtt ")
+            self.cmd_text.insert(tk.END, f"--sub-langs '{sub_langs_str}' '{self.hls_url}' -o '{subtitle_template}'\n\n")
+
+        self.cmd_text.insert(tk.END, f"{'='*70}\n")
+        self.cmd_text.insert(tk.END, "🧩 ASSEMBLAGE MKVMERGE\n")
+        self.cmd_text.insert(tk.END, f"{'='*70}\n\n")
+
+        mkv_cmd = ["mkvmerge", "-o", os.path.join(output_dir, f"{safe_filename}.mkv"), video_file]
+        for _audio_id, lang, audio_file in audio_items:
+            lang_code = self.normalize_lang(lang)
+            if lang_code:
+                mkv_cmd.extend(["--language", f"0:{lang_code}"])
+            mkv_cmd.append(audio_file)
+
+        if subtitle_langs:
+            mkv_cmd.append(f"{safe_filename}.sub.*.vtt")
+
+        self.cmd_text.insert(tk.END, " ".join(mkv_cmd) + "\n")
+
+        self.output_filename = os.path.join(output_dir, f"{safe_filename}.mkv")
         
     def copy_command(self):
         """Copier la première commande dans le presse-papier"""
@@ -639,6 +807,9 @@ class StreamFormatPanel(ttk.Frame):
     
     def download(self):
         """Lancer le téléchargement directement avec yt-dlp"""
+        if self.mode == "mkvmerge":
+            self.download_mkvmerge()
+            return
         video_idx = self.selected_video.get()
         if not video_idx:
             messagebox.showwarning("Attention", "Veuillez sélectionner une qualité vidéo")
@@ -671,6 +842,10 @@ class StreamFormatPanel(ttk.Frame):
         base_name = os.path.splitext(self.filename)[0]
         safe_filename = base_name.replace(' ', '_').replace("'", "").replace('"', '')
         output_filename = f"{safe_filename}.{output_format}"
+        output_dir = self.ensure_output_dir()
+        if not output_dir:
+            return
+        output_path = os.path.join(output_dir, output_filename)
 
         # Sélectionner les sous-titres
         subtitle_indices = self.subtitle_listbox.curselection() if hasattr(self, 'subtitle_listbox') else []
@@ -683,8 +858,204 @@ class StreamFormatPanel(ttk.Frame):
             if output_format == "mkv":
                 extra_args.append('--embed-subs')
         
-        # Lancer directement le téléchargement avec le master.m3u8
-        self.start_download(output_filename, format_selector, extra_args)
+        self.start_download(output_path, format_selector, extra_args)
+
+    def download_mkvmerge(self):
+        """Télécharger séparément puis assembler avec mkvmerge"""
+        video_idx = self.selected_video.get()
+        if not video_idx:
+            messagebox.showwarning("Attention", "Veuillez sélectionner une qualité vidéo")
+            return
+
+        video_fmt = self.video_formats[int(video_idx)]
+        video_id = video_fmt.get('id', '')
+
+        audio_indices = self.audio_listbox.curselection()
+        audio_items = []
+        for idx in audio_indices:
+            audio = self.audio_formats[idx]
+            audio_id = audio.get('id', '')
+            audio_items.append((audio_id, audio.get('language')))
+
+        subtitle_indices = self.subtitle_listbox.curselection() if hasattr(self, 'subtitle_listbox') else []
+        subtitle_langs = [self.subtitle_tracks[i].get('lang') for i in subtitle_indices]
+
+        import os
+        base_name = os.path.splitext(self.filename)[0]
+        safe_filename = base_name.replace(' ', '_').replace("'", "").replace('"', '')
+
+        output_dir = self.ensure_output_dir()
+        if not output_dir:
+            return
+        video_file = os.path.join(output_dir, f"{safe_filename}.video.mp4")
+        audio_files = [(audio_id, lang, os.path.join(output_dir, f"{safe_filename}.audio.{audio_id}.m4a")) for audio_id, lang in audio_items]
+        subtitle_template = os.path.join(output_dir, f"{safe_filename}.sub.%(language)s.%(ext)s")
+        output_mkv = os.path.join(output_dir, f"{safe_filename}.mkv")
+
+        total_stages = 1 + len(audio_files) + (1 if subtitle_langs else 0) + 1
+
+        self.progress_frame.pack(fill=tk.X, pady=10)
+        self.download_btn.config(state='disabled')
+        self.download_in_progress = True
+        self.progress_bar['value'] = 0
+        self.progress_percent.config(text="0%")
+        self.progress_status.config(text=f"Fichier: {output_mkv}\nInitialisation...")
+
+        import subprocess
+        import threading
+        self.process = None
+        self.cancelled = False
+
+        def cancel_download():
+            self.cancelled = True
+            if self.process:
+                try:
+                    self.process.terminate()
+                    self.progress_status.config(text="❌ Téléchargement annulé")
+                except:
+                    pass
+            self.cancel_button.config(state='disabled', text="Annulation...")
+
+        self.cancel_button.config(command=cancel_download, state='normal')
+        self.cancel_button.config(text="STOP")
+
+        def run_stage(cmd, stage_index, label):
+            if self.cancelled:
+                return False
+            self.after(0, lambda: self.progress_status.config(text=label))
+            self.process = subprocess.Popen(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                universal_newlines=True,
+                bufsize=1
+            )
+            for line in self.process.stdout:
+                if self.cancelled:
+                    break
+                line = line.strip()
+                if '[download]' in line and '%' in line:
+                    percent_match = re.search(r'(\d+\.?\d*)%', line)
+                    if percent_match:
+                        percent = float(percent_match.group(1))
+                        overall = (stage_index + (percent / 100.0)) / total_stages * 100
+                        self.after(0, lambda p=overall: self.progress_bar.config(value=p))
+                        self.after(0, lambda p=overall: self.progress_percent.config(text=f"{p:.1f}%"))
+                    size_match = re.search(r'of\s+~?([\d.]+\w+)', line)
+                    speed_match = re.search(r'at\s+([\d.]+\w+/s)', line)
+                    status_text = label
+                    if speed_match:
+                        status_text += f" - Vitesse: {speed_match.group(1)}"
+                    if size_match:
+                        status_text += f" - Taille: {size_match.group(1)}"
+                    self.after(0, lambda t=status_text: self.progress_status.config(text=t))
+            self.process.wait()
+            return self.process.returncode == 0 and not self.cancelled
+
+        def run_simple(cmd, stage_index, label):
+            if self.cancelled:
+                return False
+            self.after(0, lambda: self.progress_status.config(text=label))
+            self.process = subprocess.Popen(cmd)
+            self.process.wait()
+            overall = (stage_index + 1) / total_stages * 100
+            self.after(0, lambda p=overall: self.progress_bar.config(value=p))
+            self.after(0, lambda p=overall: self.progress_percent.config(text=f"{p:.1f}%"))
+            return self.process.returncode == 0 and not self.cancelled
+
+        def run_download():
+            try:
+                stage = 0
+                video_cmd = ['yt-dlp', '-N', '8', '-f', video_id, '--remux-video', 'mp4', self.hls_url, '-o', video_file]
+                if not run_stage(video_cmd, stage, "Téléchargement video (mp4)..."):
+                    raise Exception("Echec téléchargement video")
+                stage += 1
+
+                for audio_id, _lang, audio_file in audio_files:
+                    audio_cmd = ['yt-dlp', '-N', '8', '-f', audio_id, '--extract-audio', '--audio-format', 'm4a', self.hls_url, '-o', audio_file]
+                    if not run_stage(audio_cmd, stage, f"Téléchargement audio {audio_id} (m4a)..."):
+                        raise Exception("Echec téléchargement audio")
+                    stage += 1
+
+                subtitle_files = []
+                if subtitle_langs:
+                    sub_langs_str = ",".join(subtitle_langs)
+                    subs_cmd = ['yt-dlp', '-N', '8', '--write-subs', '--skip-download', '--sub-format', 'vtt', '--sub-langs', sub_langs_str,
+                                self.hls_url, '-o', subtitle_template]
+                    if not run_stage(subs_cmd, stage, "Téléchargement sous-titres (vtt)..."):
+                        raise Exception("Echec téléchargement sous-titres")
+                    import glob
+                    subtitle_files = sorted(glob.glob(os.path.join(output_dir, f"{safe_filename}.sub.*.vtt")))
+                    stage += 1
+
+                mkv_cmd = ['mkvmerge', '-o', output_mkv, video_file]
+                for _audio_id, lang, audio_file in audio_files:
+                    lang_code = self.normalize_lang(lang)
+                    if lang_code:
+                        mkv_cmd.extend(['--language', f"0:{lang_code}"])
+                    mkv_cmd.append(audio_file)
+                for sub_file in subtitle_files:
+                    lang_code = self.normalize_lang(sub_file)
+                    if lang_code:
+                        mkv_cmd.extend(['--language', f"0:{lang_code}"])
+                    mkv_cmd.append(sub_file)
+
+                if not run_simple(mkv_cmd, stage, "Assemblage MKV (mkvmerge)..."):
+                    raise Exception("Echec mkvmerge")
+
+                def cleanup_sources():
+                    if not self.cleanup_sources_var.get():
+                        return
+                    files_to_remove = [video_file]
+                    files_to_remove += [audio_file for _audio_id, _lang, audio_file in audio_files]
+                    files_to_remove += subtitle_files
+                    removed = 0
+                    for path in files_to_remove:
+                        try:
+                            if path and os.path.exists(path):
+                                os.remove(path)
+                                removed += 1
+                        except Exception:
+                            pass
+                    if removed:
+                        self.log(f"Sources supprimées: {removed} fichier(s)")
+
+                if self.cancelled:
+                    self.download_in_progress = False
+                    self.after(0, lambda: self.download_btn.config(state='normal'))
+                    return
+
+                self.after(0, lambda: self.progress_bar.config(value=100))
+                self.after(0, lambda: self.progress_percent.config(text="100%"))
+                self.after(0, lambda: self.progress_status.config(text="✅ Téléchargement terminé !"))
+                self.after(0, lambda: self.cancel_button.config(text="Masquer", command=self.hide_progress))
+                self.download_in_progress = False
+                self.after(0, lambda: self.download_btn.config(state='normal'))
+                cleanup_sources()
+                self.last_output_path = output_mkv
+                self.after(0, lambda: messagebox.showinfo("Succès",
+                    f"Assemblage terminé !\n\nFichier: {output_mkv}"))
+                self.log("Assemblage MKV termine")
+
+            except FileNotFoundError:
+                self.download_in_progress = False
+                self.after(0, lambda: self.download_btn.config(state='normal'))
+                self.after(0, lambda: self.progress_frame.pack_forget())
+                self.after(0, lambda: messagebox.showerror("Erreur",
+                    "mkvmerge ou yt-dlp non trouvé!\n\n"
+                    "Installation:\n"
+                    "sudo apt install mkvtoolnix\n"
+                    "pip install yt-dlp"))
+                self.log("Erreur: mkvmerge ou yt-dlp non trouve")
+            except Exception as e:
+                self.download_in_progress = False
+                self.after(0, lambda: self.download_btn.config(state='normal'))
+                self.after(0, lambda: self.progress_frame.pack_forget())
+                self.after(0, lambda: messagebox.showerror("Erreur", f"Erreur: {str(e)}"))
+                self.log(f"Erreur: {str(e)}")
+
+        thread = threading.Thread(target=run_download, daemon=True)
+        thread.start()
     
     def start_download(self, output_filename, format_selector, extra_args=None):
         """Démarrer le téléchargement et afficher la progression"""
@@ -788,6 +1159,7 @@ class StreamFormatPanel(ttk.Frame):
                     
                     self.download_in_progress = False
                     self.after(0, lambda: self.download_btn.config(state='normal'))
+                    self.last_output_path = output_filename
                     self.after(0, lambda: messagebox.showinfo("Succès", 
                         f"Téléchargement terminé avec {tool_name}!\n\nFichier: {output_filename}"))
                     self.log("Telechargement termine")
@@ -855,9 +1227,11 @@ class PCloudBrowser:
 
         self.general_tab = ttk.Frame(self.notebook)
         self.hls_tab = ttk.Frame(self.notebook)
+        self.mkv_tab = ttk.Frame(self.notebook)
 
         self.notebook.add(self.general_tab, text="Général")
         self.notebook.add(self.hls_tab, text="HLS")
+        self.notebook.add(self.mkv_tab, text="MKV Merge")
 
         # Frame pour le token (onglet Général)
         token_frame = ttk.Frame(self.general_tab, padding="10")
@@ -929,6 +1303,7 @@ class PCloudBrowser:
         
         ttk.Button(action_frame, text="Copier le lien", command=self.copy_link).pack(side=tk.LEFT, padx=5)
         ttk.Button(action_frame, text="HLS (m3u8)", command=self.get_hls_link).pack(side=tk.LEFT, padx=5)
+        ttk.Button(action_frame, text="MKV Merge", command=lambda: self.get_hls_link(open_tab="mkv")).pack(side=tk.LEFT, padx=5)
         ttk.Button(action_frame, text="Direct", command=self.get_streaming_link).pack(side=tk.LEFT, padx=5)
         ttk.Button(action_frame, text="Effacer", command=lambda: self.info_text.delete(1.0, tk.END)).pack(side=tk.LEFT, padx=5)
         
@@ -940,8 +1315,11 @@ class PCloudBrowser:
         self.current_link = None
 
         # Panneau HLS (onglet HLS)
-        self.hls_panel = StreamFormatPanel(self.hls_tab)
+        self.hls_panel = StreamFormatPanel(self.hls_tab, mode="hls")
         self.hls_panel.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
+
+        self.mkv_panel = StreamFormatPanel(self.mkv_tab, mode="mkvmerge")
+        self.mkv_panel.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
 
     def show_about(self):
         """Afficher la boite A propos"""
@@ -1115,6 +1493,7 @@ class PCloudBrowser:
             item_type = self.tree.set(node, 'type')
             if '🎬' in item_type or '📄' in item_type:
                 menu.add_command(label="🎬 Obtenir lien HLS (m3u8)", command=self.get_hls_link)
+                menu.add_command(label="🧩 Ouvrir MKV Merge", command=lambda: self.get_hls_link(open_tab="mkv"))
                 menu.add_command(label="📺 Obtenir lien streaming direct", command=self.get_streaming_link)
                 menu.add_command(label="📥 Obtenir lien téléchargement", command=self.get_download_link)
                 menu.add_separator()
@@ -1124,7 +1503,7 @@ class PCloudBrowser:
             
             menu.post(event.x_root, event.y_root)
     
-    def get_hls_link(self):
+    def get_hls_link(self, open_tab="hls"):
         """Obtenir le lien HLS (master.m3u8) pour le streaming adaptatif"""
         node = self.tree.focus()
         if not node:
@@ -1183,7 +1562,11 @@ class PCloudBrowser:
                         
                         # Charger le panneau HLS dans l'onglet
                         self.hls_panel.load_hls(hls_url, filename)
-                        self.notebook.select(self.hls_tab)
+                        self.mkv_panel.load_hls(hls_url, filename)
+                        if open_tab == "mkv":
+                            self.notebook.select(self.mkv_tab)
+                        else:
+                            self.notebook.select(self.hls_tab)
                         
                         # Aussi afficher les infos de base
                         self.info_text.insert(tk.END, f"📄 Lien master.m3u8:\n{hls_url}\n\n")

@@ -25,12 +25,14 @@ Application graphique Linux pour parcourir votre compte PCloud, extraire les lie
 - 🇫🇷 **Auto-sélection** : Pré-sélection automatique de la meilleure piste FR si disponible
 
 ### Téléchargement intégré
-- ⬇️ **Téléchargement direct** : Télécharge vos vidéos directement depuis l'interface
+- ⬇️ **Téléchargement direct** : Télécharge vos vidéos directement depuis l'interface (sans fenêtre de confirmation)
 - 📈 **Barre de progression** : Suivi en temps réel du téléchargement (pourcentage, vitesse, taille)
 - ⚡ **Connexions multiples** : Utilise yt-dlp avec 8 connexions parallèles (-N 8)
 - ❌ **Annulation** : Possibilité d'annuler le téléchargement en cours
 - 🎯 **Qualité précise** : Télécharge exactement la résolution et les pistes audio sélectionnées
 - 🧩 **MKV complet** : Multi-audio + sous-titres intégrés quand MKV est choisi
+- 🧩 **Mode MKV Merge** : Téléchargement séparé (video/audio/sous-titres) puis assemblage via mkvmerge
+- 🧹 **Nettoyage optionnel** : Suppression automatique des sources après l'assemblage MKV
 - 🧾 **Logs intégrés** : Journal des actions dans l'onglet HLS
 
 ## 📋 Prérequis
@@ -167,13 +169,14 @@ L'onglet HLS affiche :
 
 Après avoir cliqué sur **"Télécharger"** :
 
-1. Une fenêtre de progression s'affiche
-2. Affichage en temps réel :
+1. Le téléchargement démarre immédiatement (pas de résumé de confirmation)
+2. Une fenêtre de progression s'affiche
+3. Affichage en temps réel :
    - Pourcentage de progression
    - Vitesse de téléchargement
    - Taille du fichier
-3. Bouton **"Annuler"** pour stopper le téléchargement
-4. Fermeture automatique à 100%
+4. Bouton **"Annuler"** pour stopper le téléchargement
+5. Fermeture automatique à 100%
 
 Le fichier est téléchargé dans le répertoire courant avec :
 - Le nom du fichier original (espaces remplacés par _)
@@ -181,6 +184,14 @@ Le fichier est téléchargé dans le répertoire courant avec :
 - La résolution exacte sélectionnée
 - Les pistes audio choisies
 - Les sous-titres si sélectionnés (intégrés en MKV, fichiers séparés en MP4)
+
+#### 6. 🧩 Mode MKV Merge
+
+Le mode **MKV Merge** est utile pour assembler proprement plusieurs pistes audio et des sous-titres :
+
+- Télécharge la video, chaque audio et les sous-titres separément
+- Assemble le tout avec `mkvmerge`
+- Option de nettoyage des fichiers sources une fois l'assemblage termine
 
 ### 📋 Menu contextuel (Clic droit)
 
