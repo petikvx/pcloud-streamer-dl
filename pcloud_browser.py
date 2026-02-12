@@ -26,7 +26,8 @@ class StreamFormatPanel(ttk.Frame):
         self.subtitle_tracks = []
         self.selected_video = tk.StringVar()
         self.selected_audio = []
-        self.output_format = tk.StringVar(value="mkv")
+        default_format = "mp4" if mode == "hls" else "mkv"
+        self.output_format = tk.StringVar(value=default_format)
         self.output_dir = tk.StringVar(value=self.default_output_dir())
         self.cleanup_sources_var = tk.BooleanVar(value=True)
         self.last_output_path = None
@@ -67,8 +68,7 @@ class StreamFormatPanel(ttk.Frame):
         main_frame = ttk.Frame(self, padding="10")
         main_frame.pack(fill=tk.BOTH, expand=True)
         
-        # Label principal
-        ttk.Label(main_frame, text="Formats disponibles (style yt-dlp)", font=("Arial", 12, "bold")).pack(pady=5)
+        # Infos sur le fichier en cours
         self.file_label = ttk.Label(main_frame, text="Fichier: -", font=("Arial", 9))
         self.file_label.pack(pady=2)
         self.loading_label = ttk.Label(main_frame, text="Chargement des formats...", font=("Arial", 9))
@@ -84,13 +84,11 @@ class StreamFormatPanel(ttk.Frame):
         ttk.Button(output_frame, text="Parcourir", command=self.browse_output_dir).pack(side=tk.LEFT)
 
         if self.mode == "mkvmerge":
-            options_frame = ttk.Frame(main_frame)
-            options_frame.pack(fill=tk.X, pady=2)
             ttk.Checkbutton(
-                options_frame,
+                output_frame,
                 text="Nettoyer sources apres MKV Merge",
                 variable=self.cleanup_sources_var
-            ).pack(side=tk.LEFT)
+            ).pack(side=tk.LEFT, padx=(6, 0))
         
         # Frame pour les formats
         format_frame = ttk.Frame(main_frame)
@@ -413,7 +411,7 @@ class StreamFormatPanel(ttk.Frame):
         if hasattr(self, 'subtitle_listbox'):
             self.subtitle_listbox.delete(0, tk.END)
         if hasattr(self, 'loading_label'):
-            self.loading_label.config(text="Formats chargés")
+            self.loading_label.config(text="")
         if hasattr(self, 'meta_label'):
             duration = self.hls_meta.get('duration') if hasattr(self, 'hls_meta') else None
             count = self.hls_meta.get('format_count') if hasattr(self, 'hls_meta') else None
@@ -1033,8 +1031,6 @@ class StreamFormatPanel(ttk.Frame):
                 self.after(0, lambda: self.download_btn.config(state='normal'))
                 cleanup_sources()
                 self.last_output_path = output_mkv
-                self.after(0, lambda: messagebox.showinfo("Succès",
-                    f"Assemblage terminé !\n\nFichier: {output_mkv}"))
                 self.log("Assemblage MKV termine")
 
             except FileNotFoundError:
